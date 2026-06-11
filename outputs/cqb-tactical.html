@@ -1,0 +1,2465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>近距突入</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #09090b;
+      --paper: #e8dfc7;
+      --warning: #e6b43b;
+      --danger: #d94d3f;
+      --cool: #39b7a8;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #050506;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+      background:
+        radial-gradient(circle at 20% 18%, rgba(216, 74, 55, 0.13), transparent 28%),
+        radial-gradient(circle at 80% 72%, rgba(58, 184, 168, 0.14), transparent 31%),
+        #050506;
+    }
+  </style>
+</head>
+<body>
+<canvas id="game" aria-label="近距突入俯视角战术射击游戏"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const fogCanvas = document.createElement("canvas");
+  const fogCtx = fogCanvas.getContext("2d");
+  const TAU = Math.PI * 2;
+  const WALL = 24;
+  const DOOR_GAP = 88;
+  const ENEMY_MAX_HP = 70;
+  const BOMB_DAMAGE = 50;
+  const BOMB_RADIUS = 170;
+  const BOMB_BREACH_RADIUS = 155;
+  const BREACH_REACTION_TIME = 1;
+  const FLASH_RADIUS = 390;
+  const FLASH_FUSE = 2;
+  const FLASH_STUN_TIME = 2.5;
+  const MEDKIT_HEAL = 30;
+  const SKILL_COST = 5;
+  const SKILL_RANGE = 920;
+  const SKILL_WIDTH = 150;
+  const SKILL_STUN_TIME = 3;
+  const HOSTAGE_MAX_HP = 40;
+  const CANNON_SHOTS = 3;
+  const CANNON_DAMAGE = 80;
+  const CANNON_RANGE = 1120;
+  const CANNON_WIDTH = 34;
+
+  const WEAPONS = {
+    pistol: { label: "手枪", clipSize: 7, reserve: 35, cooldown: 0.24, reload: 1.45, speed: 1120, damage: 18, spread: 0.115, semiSpread: 0.095, auto: false },
+    m4: { label: "M4", clipSize: 20, reserve: 60, cooldown: 0.085, reload: 1.95, speed: 1280, damage: 18, spread: 0.045, semiSpread: 0.025, auto: true },
+    ak: { label: "AK", clipSize: 30, reserve: 60, cooldown: 0.105, reload: 2.1, speed: 1240, damage: 20, spread: 0.07, semiSpread: 0.038, auto: true }
+  };
+
+  let screenW = 0;
+  let screenH = 0;
+  let dpr = 1;
+  let lastTime = performance.now();
+
+  const world = { x: 100, y: 80, w: 1740, h: 1120 };
+  const camera = { x: 0, y: 0 };
+  const keys = new Set();
+  const mouse = { x: 0, y: 0, wx: 0, wy: 0, down: false };
+  const menuButton = { x: 0, y: 0, w: 0, h: 0 };
+  const uiButtons = [];
+
+  const mapConfigs = {
+    map1: {
+      name: "地图1：安全屋",
+      subtitle: "窄走廊，多小房间，人质分散",
+      playerStart: [930, 1092],
+      corridors: [
+        { x: 878, y: 128, w: 124, h: 990 },
+        { x: 228, y: 540, w: 1404, h: 126 },
+        { x: 840, y: 1038, w: 200, h: 100 }
+      ],
+      rooms: [
+        { id: "m1_ops", label: "指挥室", x: 500, y: 150, w: 300, h: 260, door: { side: "east", offset: 154 }, enemySpawns: [[705, 244], [594, 350]], chest: [654, 292], hostageSpawns: [[586, 310], [742, 230]] },
+        { id: "m1_store", label: "仓库", x: 1048, y: 150, w: 260, h: 260, door: { side: "west", offset: 154 }, enemySpawns: [[1240, 330]], chest: [1198, 324], hostageSpawns: [[1124, 342]] },
+        { id: "m1_small1", label: "值班室", x: 250, y: 170, w: 190, h: 230, door: { side: "south", offset: 96 }, enemySpawns: [[366, 284]], chest: [350, 330], hostageSpawns: [[380, 230]] },
+        { id: "m1_small2", label: "档案室", x: 1420, y: 168, w: 220, h: 232, door: { side: "south", offset: 110 }, enemySpawns: [[1588, 302]], chest: [1530, 326], hostageSpawns: [[1458, 334], [1592, 348]] },
+        { id: "m1_med", label: "医务室", x: 250, y: 736, w: 270, h: 300, door: { side: "north", offset: 150 }, enemySpawns: [[424, 960]], chest: [440, 835], hostageSpawns: [[326, 928]] },
+        { id: "m1_lab", label: "实验室", x: 548, y: 736, w: 250, h: 300, door: { side: "north", offset: 126 }, enemySpawns: [[730, 820]], chest: [640, 962], hostageSpawns: [[612, 824]] },
+        { id: "m1_kitchen", label: "厨房", x: 1108, y: 736, w: 260, h: 300, door: { side: "north", offset: 134 }, enemySpawns: [[1225, 810]], chest: [1286, 930], hostageSpawns: [[1188, 948]] },
+        { id: "m1_dorm", label: "宿舍", x: 1398, y: 736, w: 230, h: 300, door: { side: "north", offset: 108 }, enemySpawns: [[1490, 815]], chest: [1514, 940], hostageSpawns: [[1456, 972], [1582, 824]] }
+      ],
+      cover: [
+        { x: 596, y: 240, w: 92, h: 36, kind: "desk" },
+        { x: 662, y: 332, w: 76, h: 30, kind: "console" },
+        { x: 1134, y: 238, w: 70, h: 44, kind: "crate" },
+        { x: 286, y: 248, w: 42, h: 96, kind: "rack" },
+        { x: 1472, y: 250, w: 96, h: 40, kind: "table" },
+        { x: 328, y: 850, w: 108, h: 38, kind: "bed" },
+        { x: 626, y: 870, w: 92, h: 34, kind: "cart" },
+        { x: 1186, y: 862, w: 96, h: 38, kind: "counter" },
+        { x: 1458, y: 890, w: 90, h: 38, kind: "bed" }
+      ]
+    },
+    map2: {
+      name: "地图2：领事馆",
+      subtitle: "多入口、多房间、敌人更多",
+      playerStart: [930, 1110],
+      corridors: [
+        { x: 858, y: 118, w: 150, h: 1010 },
+        { x: 212, y: 492, w: 1458, h: 108 },
+        { x: 212, y: 690, w: 1458, h: 104 },
+        { x: 520, y: 290, w: 830, h: 86 }
+      ],
+      rooms: [
+        { id: "m2_lobby", label: "大厅", x: 242, y: 145, w: 250, h: 250, door: { side: "south", offset: 126 }, enemySpawns: [[420, 330], [308, 338]], chest: [384, 330], hostageSpawns: [[310, 230]] },
+        { id: "m2_office_a", label: "办公室A", x: 540, y: 130, w: 260, h: 220, door: { side: "south", offset: 130 }, enemySpawns: [[736, 304]], chest: [610, 286], hostageSpawns: [[612, 206], [742, 308]] },
+        { id: "m2_server", label: "机房", x: 1068, y: 130, w: 270, h: 220, door: { side: "south", offset: 136 }, enemySpawns: [[1210, 240], [1290, 210]], chest: [1260, 302], hostageSpawns: [[1148, 196]] },
+        { id: "m2_gallery", label: "展厅", x: 1400, y: 146, w: 240, h: 250, door: { side: "south", offset: 118 }, enemySpawns: [[1580, 328], [1592, 348]], chest: [1508, 226], hostageSpawns: [[1458, 334], [1588, 230]] },
+        { id: "m2_archive", label: "档案库", x: 250, y: 825, w: 230, h: 230, door: { side: "north", offset: 116 }, enemySpawns: [[410, 990]], chest: [328, 910], hostageSpawns: [[308, 978]] },
+        { id: "m2_lab", label: "实验区", x: 540, y: 830, w: 270, h: 235, door: { side: "north", offset: 136 }, enemySpawns: [[746, 890], [620, 1010]], chest: [690, 874], hostageSpawns: [[612, 900], [754, 1012]] },
+        { id: "m2_vault", label: "保险室", x: 1082, y: 830, w: 260, h: 235, door: { side: "north", offset: 128 }, enemySpawns: [[1278, 990], [1150, 1012]], chest: [1252, 870], hostageSpawns: [[1168, 892]] },
+        { id: "m2_suite", label: "套房", x: 1412, y: 825, w: 230, h: 240, door: { side: "north", offset: 112 }, enemySpawns: [[1458, 930], [1584, 1014]], chest: [1494, 878], hostageSpawns: [[1468, 1000], [1588, 900]] },
+        { id: "m2_meeting", label: "会议室", x: 694, y: 410, w: 238, h: 160, door: { side: "west", offset: 84 }, enemySpawns: [[866, 520]], chest: [794, 452], hostageSpawns: [[744, 520]] },
+        { id: "m2_security", label: "安保室", x: 1032, y: 410, w: 238, h: 160, door: { side: "east", offset: 84 }, enemySpawns: [[1220, 452], [1214, 520]], chest: [1110, 452], hostageSpawns: [[1088, 520]] }
+      ],
+      cover: [
+        { x: 338, y: 260, w: 96, h: 34, kind: "desk" },
+        { x: 612, y: 236, w: 80, h: 34, kind: "desk" },
+        { x: 1136, y: 222, w: 46, h: 90, kind: "rack" },
+        { x: 1230, y: 222, w: 46, h: 90, kind: "rack" },
+        { x: 1468, y: 260, w: 96, h: 42, kind: "table" },
+        { x: 742, y: 462, w: 110, h: 32, kind: "table" },
+        { x: 1108, y: 462, w: 98, h: 32, kind: "console" },
+        { x: 320, y: 918, w: 82, h: 34, kind: "crate" },
+        { x: 632, y: 936, w: 100, h: 36, kind: "counter" },
+        { x: 1172, y: 934, w: 94, h: 36, kind: "crate" },
+        { x: 1488, y: 942, w: 80, h: 38, kind: "sofa" }
+      ]
+    }
+  };
+
+  let rooms = [];
+  let coverRects = [];
+  let corridors = [];
+
+  const staticWalls = [];
+  const bullets = [];
+  const bombs = [];
+  const flashbangs = [];
+  const chests = [];
+  const enemies = [];
+  const hostages = [];
+  const effects = [];
+  const particles = [];
+
+  const state = {
+    mode: "play",
+    message: "",
+    messageTime: 0,
+    shake: 0,
+    totalEnemies: 0,
+    totalHostages: 0,
+    rescuedHostages: 0,
+    killed: 0,
+    nearDoor: null,
+    nearChest: null,
+    nearHostage: null,
+    selectedMap: "map1",
+    selectedPrimary: "m4",
+    selectedSkill: "shockwave",
+    selectedPlaceable: "medkit",
+    selectedDamage: "bomb",
+    selectedTactical: "flash",
+    seed: 4
+  };
+
+  const player = {
+    x: 930,
+    y: 1092,
+    r: 18,
+    hp: 100,
+    angle: -Math.PI / 2,
+    speed: 232,
+    clip: 7,
+    reserve: 35,
+    reload: 0,
+    reloadTotal: 1.7,
+    cooldown: 0,
+    weapon: "primary",
+    fireMode: "auto",
+    primary: { id: "m4", clip: 20, reserve: 60, reload: 0 },
+    sidearm: { id: "pistol", clip: 7, reserve: 35, reload: 0 },
+    bombs: 3,
+    bombCooldown: 0,
+    flashes: 3,
+    flashCooldown: 0,
+    medkits: 2,
+    energy: 0,
+    skillReady: false,
+    cannonShots: 0,
+    flashlight: false,
+    lockpick: null,
+    hurtFlash: 0
+  };
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function length(x, y) {
+    return Math.hypot(x, y);
+  }
+
+  function dist(a, b, c, d) {
+    return Math.hypot(a - c, b - d);
+  }
+
+  function seeded() {
+    state.seed = (state.seed * 1664525 + 1013904223) >>> 0;
+    return state.seed / 4294967296;
+  }
+
+  function resize() {
+    dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    screenW = window.innerWidth;
+    screenH = window.innerHeight;
+    canvas.width = Math.floor(screenW * dpr);
+    canvas.height = Math.floor(screenH * dpr);
+    fogCanvas.width = canvas.width;
+    fogCanvas.height = canvas.height;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    fogCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function computeDoor(room) {
+    const side = room.door.side;
+    const offset = room.door.offset;
+    if (side === "east") {
+      return { x: room.x + room.w - WALL, y: room.y + offset - DOOR_GAP / 2, w: WALL, h: DOOR_GAP };
+    }
+    if (side === "west") {
+      return { x: room.x, y: room.y + offset - DOOR_GAP / 2, w: WALL, h: DOOR_GAP };
+    }
+    if (side === "north") {
+      return { x: room.x + offset - DOOR_GAP / 2, y: room.y, w: DOOR_GAP, h: WALL };
+    }
+    return { x: room.x + offset - DOOR_GAP / 2, y: room.y + room.h - WALL, w: DOOR_GAP, h: WALL };
+  }
+
+  function addWall(x, y, w, h, type = "wall") {
+    if (w > 0 && h > 0) staticWalls.push({ x, y, w, h, type });
+  }
+
+  function splitWallWithDoor(room, side, x, y, w, h) {
+    const door = room.doorRect;
+    if (room.door.side !== side) {
+      addWall(x, y, w, h);
+      return;
+    }
+    if (side === "north" || side === "south") {
+      addWall(x, y, door.x - x, h);
+      addWall(door.x + door.w, y, x + w - (door.x + door.w), h);
+    } else {
+      addWall(x, y, w, door.y - y);
+      addWall(x, door.y + door.h, w, y + h - (door.y + door.h));
+    }
+  }
+
+  function buildWalls() {
+    staticWalls.length = 0;
+    addWall(world.x, world.y, world.w, WALL, "outer");
+    addWall(world.x, world.y + world.h - WALL, world.w, WALL, "outer");
+    addWall(world.x, world.y, WALL, world.h, "outer");
+    addWall(world.x + world.w - WALL, world.y, WALL, world.h, "outer");
+
+    rooms.forEach((room) => {
+      room.doorRect = computeDoor(room);
+      splitWallWithDoor(room, "north", room.x, room.y, room.w, WALL);
+      splitWallWithDoor(room, "south", room.x, room.y + room.h - WALL, room.w, WALL);
+      splitWallWithDoor(room, "west", room.x, room.y, WALL, room.h);
+      splitWallWithDoor(room, "east", room.x + room.w - WALL, room.y, WALL, room.h);
+    });
+  }
+
+  function cloneList(list) {
+    return list.map((item) => JSON.parse(JSON.stringify(item)));
+  }
+
+  function loadSelectedMap() {
+    const config = mapConfigs[state.selectedMap] || mapConfigs.map1;
+    rooms = cloneList(config.rooms);
+    coverRects = cloneList(config.cover);
+    corridors = cloneList(config.corridors);
+    player.x = config.playerStart[0];
+    player.y = config.playerStart[1];
+    buildWalls();
+  }
+
+  function resetGame() {
+    state.seed = 4;
+    loadSelectedMap();
+    state.mode = "play";
+    state.message = "";
+    state.messageTime = 0;
+    state.shake = 0;
+    state.killed = 0;
+    state.totalHostages = 0;
+    state.rescuedHostages = 0;
+    state.nearDoor = null;
+    state.nearChest = null;
+    state.nearHostage = null;
+
+    rooms.forEach((room) => {
+      room.locked = true;
+      room.alert = false;
+      room.breached = 0;
+      room.chestDropped = false;
+    });
+
+    bullets.length = 0;
+    bombs.length = 0;
+    flashbangs.length = 0;
+    chests.length = 0;
+    enemies.length = 0;
+    hostages.length = 0;
+    effects.length = 0;
+    particles.length = 0;
+
+    const start = (mapConfigs[state.selectedMap] || mapConfigs.map1).playerStart;
+    const primaryDef = WEAPONS[state.selectedPrimary] || WEAPONS.m4;
+
+    Object.assign(player, {
+      x: start[0],
+      y: start[1],
+      hp: 100,
+      angle: -Math.PI / 2,
+      clip: primaryDef.clipSize,
+      reserve: primaryDef.reserve,
+      reload: 0,
+      reloadTotal: primaryDef.reload,
+      cooldown: 0,
+      weapon: "primary",
+      fireMode: "auto",
+      primary: { id: state.selectedPrimary, clip: primaryDef.clipSize, reserve: primaryDef.reserve, reload: 0 },
+      sidearm: { id: "pistol", clip: WEAPONS.pistol.clipSize, reserve: WEAPONS.pistol.reserve, reload: 0 },
+      bombs: 3,
+      bombCooldown: 0,
+      flashes: 3,
+      flashCooldown: 0,
+      medkits: 2,
+      energy: 0,
+      skillReady: false,
+      cannonShots: 0,
+      flashlight: false,
+      lockpick: null,
+      hurtFlash: 0
+    });
+
+    rooms.forEach((room) => {
+      room.enemySpawns.forEach((spawn, index) => {
+        enemies.push({
+          id: `${room.id}-${index}`,
+          room,
+          x: spawn[0],
+          y: spawn[1],
+          r: 17,
+          hp: ENEMY_MAX_HP,
+          angle: seeded() * TAU,
+          speed: 98 + seeded() * 18,
+          cooldown: 0.45 + seeded() * 0.7,
+          ammo: 7,
+          reload: 0,
+          dead: false,
+          alert: false,
+          reactionDelay: 0,
+          stunned: 0,
+          targetX: spawn[0],
+          targetY: spawn[1],
+          wander: 0.5 + seeded() * 2
+        });
+      });
+      room.hostageSpawns.forEach((spawn, index) => {
+        const jitterX = (seeded() - 0.5) * 16;
+        const jitterY = (seeded() - 0.5) * 16;
+        const useSecond = room.hostageSpawns.length > 1 && seeded() > 0.48;
+        if (index > 0 && !useSecond) return;
+        hostages.push({
+          id: `${room.id}-h${index}`,
+          room,
+          x: spawn[0] + jitterX,
+          y: spawn[1] + jitterY,
+          r: 14,
+          hp: HOSTAGE_MAX_HP,
+          rescued: false,
+          dead: false,
+          pulse: seeded() * TAU
+        });
+      });
+    });
+    state.totalEnemies = enemies.length;
+    state.totalHostages = hostages.length;
+    showMessage("行动开始", 1.6);
+  }
+
+  function showMessage(text, time = 1.4) {
+    state.message = text;
+    state.messageTime = time;
+  }
+
+  function grantEnergy(amount) {
+    player.energy = clamp(player.energy + amount, 0, SKILL_COST);
+  }
+
+  function cancelLockpick() {
+    if (!player.lockpick) return false;
+    player.lockpick = null;
+    showMessage("撬锁取消", 0.8);
+    return true;
+  }
+
+  function useMedkit() {
+    if (player.medkits <= 0) {
+      showMessage("没有医疗包", 0.75);
+      return;
+    }
+    if (player.hp >= 100) {
+      showMessage("生命已满", 0.65);
+      return;
+    }
+    player.medkits -= 1;
+    player.hp = Math.min(100, player.hp + MEDKIT_HEAL);
+    showMessage(`治疗 +${MEDKIT_HEAL}`, 0.8);
+  }
+
+  function colliders() {
+    const lockedDoors = rooms
+      .filter((room) => room.locked)
+      .map((room) => ({ ...room.doorRect, type: "door", room }));
+    return staticWalls.concat(coverRects, lockedDoors);
+  }
+
+  function circleRect(cx, cy, r, rect) {
+    const nx = clamp(cx, rect.x, rect.x + rect.w);
+    const ny = clamp(cy, rect.y, rect.y + rect.h);
+    return Math.hypot(cx - nx, cy - ny) < r;
+  }
+
+  function breachRoomDoor(room) {
+    if (!room.locked) return false;
+    room.locked = false;
+    room.alert = true;
+    room.breached = 0.75;
+    if (player.lockpick && player.lockpick.room === room) player.lockpick = null;
+    const d = room.doorRect;
+    const cx = d.x + d.w / 2;
+    const cy = d.y + d.h / 2;
+    effects.push({ type: "breach", x: cx, y: cy, time: 0.42, total: 0.42, radius: 76 });
+    enemies.forEach((enemy) => {
+      if (enemy.dead || enemy.room !== room) return;
+      enemy.alert = true;
+      enemy.reactionDelay = Math.max(enemy.reactionDelay, BREACH_REACTION_TIME);
+      enemy.cooldown = Math.max(enemy.cooldown, BREACH_REACTION_TIME);
+    });
+    maybeDropRoomChest(room);
+    return true;
+  }
+
+  function breachDoorsAt(x, y) {
+    let breached = 0;
+    rooms.forEach((room) => {
+      if (room.locked && circleRect(x, y, BOMB_BREACH_RADIUS, room.doorRect)) {
+        if (breachRoomDoor(room)) breached += 1;
+      }
+    });
+    if (breached > 0) showMessage("房门已破坏", 1.0);
+    return breached;
+  }
+
+  function stunEnemy(enemy, duration) {
+    enemy.alert = true;
+    enemy.room.alert = true;
+    enemy.stunned = Math.max(enemy.stunned, duration);
+    enemy.cooldown = Math.max(enemy.cooldown, duration);
+  }
+
+  function stunEnemiesAt(x, y) {
+    let stunned = 0;
+    enemies.forEach((enemy) => {
+      if (enemy.dead) return;
+      const distance = dist(x, y, enemy.x, enemy.y);
+      if (distance > FLASH_RADIUS || !lineClear(x, y, enemy.x, enemy.y)) return;
+      stunEnemy(enemy, FLASH_STUN_TIME);
+      stunned += 1;
+    });
+    return stunned;
+  }
+
+  function canStandAt(x, y, r) {
+    const walls = colliders();
+    for (let i = 0; i < walls.length; i += 1) {
+      if (circleRect(x, y, r, walls[i])) return false;
+    }
+    return true;
+  }
+
+  function moveCircle(actor, dx, dy) {
+    if (dx !== 0 && canStandAt(actor.x + dx, actor.y, actor.r)) {
+      actor.x += dx;
+    }
+    if (dy !== 0 && canStandAt(actor.x, actor.y + dy, actor.r)) {
+      actor.y += dy;
+    }
+  }
+
+  function pointInRect(x, y, rect) {
+    return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+  }
+
+  function orientation(ax, ay, bx, by, cx, cy) {
+    const value = (by - ay) * (cx - bx) - (bx - ax) * (cy - by);
+    if (Math.abs(value) < 0.0001) return 0;
+    return value > 0 ? 1 : 2;
+  }
+
+  function onSegment(ax, ay, bx, by, cx, cy) {
+    return bx <= Math.max(ax, cx) + 0.0001 &&
+      bx >= Math.min(ax, cx) - 0.0001 &&
+      by <= Math.max(ay, cy) + 0.0001 &&
+      by >= Math.min(ay, cy) - 0.0001;
+  }
+
+  function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+    const o1 = orientation(ax, ay, bx, by, cx, cy);
+    const o2 = orientation(ax, ay, bx, by, dx, dy);
+    const o3 = orientation(cx, cy, dx, dy, ax, ay);
+    const o4 = orientation(cx, cy, dx, dy, bx, by);
+    if (o1 !== o2 && o3 !== o4) return true;
+    if (o1 === 0 && onSegment(ax, ay, cx, cy, bx, by)) return true;
+    if (o2 === 0 && onSegment(ax, ay, dx, dy, bx, by)) return true;
+    if (o3 === 0 && onSegment(cx, cy, ax, ay, dx, dy)) return true;
+    if (o4 === 0 && onSegment(cx, cy, bx, by, dx, dy)) return true;
+    return false;
+  }
+
+  function segmentRect(x1, y1, x2, y2, rect) {
+    if (pointInRect(x1, y1, rect) || pointInRect(x2, y2, rect)) return true;
+    const x = rect.x;
+    const y = rect.y;
+    const r = rect.x + rect.w;
+    const b = rect.y + rect.h;
+    return segmentsIntersect(x1, y1, x2, y2, x, y, r, y) ||
+      segmentsIntersect(x1, y1, x2, y2, r, y, r, b) ||
+      segmentsIntersect(x1, y1, x2, y2, r, b, x, b) ||
+      segmentsIntersect(x1, y1, x2, y2, x, b, x, y);
+  }
+
+  function lineClear(x1, y1, x2, y2) {
+    const walls = colliders();
+    for (let i = 0; i < walls.length; i += 1) {
+      if (segmentRect(x1, y1, x2, y2, walls[i])) return false;
+    }
+    return true;
+  }
+
+  function distanceToSegment(px, py, ax, ay, bx, by) {
+    const vx = bx - ax;
+    const vy = by - ay;
+    const wx = px - ax;
+    const wy = py - ay;
+    const lenSq = vx * vx + vy * vy || 1;
+    const t = clamp((wx * vx + wy * vy) / lenSq, 0, 1);
+    const x = ax + vx * t;
+    const y = ay + vy * t;
+    return Math.hypot(px - x, py - y);
+  }
+
+  function updateCamera() {
+    camera.x = clamp(player.x - screenW / 2, world.x - 80, world.x + world.w - screenW + 80);
+    camera.y = clamp(player.y - screenH / 2, world.y - 80, world.y + world.h - screenH + 80);
+    mouse.wx = camera.x + mouse.x;
+    mouse.wy = camera.y + mouse.y;
+  }
+
+  function nearestLockedDoor(maxDistance = 92) {
+    let best = null;
+    let bestDistance = maxDistance;
+    rooms.forEach((room) => {
+      if (!room.locked) return;
+      const d = room.doorRect;
+      const cx = d.x + d.w / 2;
+      const cy = d.y + d.h / 2;
+      const distance = Math.hypot(player.x - cx, player.y - cy);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = room;
+      }
+    });
+    return best;
+  }
+
+  function nearestChest(maxDistance = 84) {
+    let best = null;
+    let bestDistance = maxDistance;
+    chests.forEach((chest) => {
+      if (chest.opened) return;
+      const distance = dist(player.x, player.y, chest.x, chest.y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = chest;
+      }
+    });
+    return best;
+  }
+
+  function nearestHostage(maxDistance = 82) {
+    let best = null;
+    let bestDistance = maxDistance;
+    hostages.forEach((hostage) => {
+      if (hostage.dead || hostage.rescued) return;
+      const distance = dist(player.x, player.y, hostage.x, hostage.y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = hostage;
+      }
+    });
+    return best;
+  }
+
+  function maybeDropRoomChest(room) {
+    if (room.chestDropped || room.locked) return;
+    const roomCleared = enemies.every((enemy) => enemy.room !== room || enemy.dead);
+    if (!roomCleared) return;
+    room.chestDropped = true;
+    chests.push({
+      room,
+      x: room.chest[0],
+      y: room.chest[1],
+      r: 20,
+      opened: false,
+      pulse: 0
+    });
+    showMessage(`${room.label} 掉落补给`, 1.1);
+  }
+
+  function openChest(chest) {
+    if (!chest || chest.opened) return;
+    chest.opened = true;
+    chest.pulse = 0.8;
+    const roll = seeded();
+    let text = "";
+    if (roll < 0.28) {
+      const ammo = 7 + Math.floor(seeded() * 8);
+      player.primary.reserve += ammo;
+      text = `弹药 +${ammo}`;
+    } else if (roll < 0.48) {
+      player.medkits += 1;
+      text = "医疗包 +1";
+    } else if (roll < 0.68) {
+      player.flashes += 1;
+      text = "闪光弹 +1";
+    } else if (roll < 0.86) {
+      player.bombs += 1;
+      text = "炸弹 +1";
+    } else {
+      const energy = 1 + Math.floor(seeded() * 2);
+      grantEnergy(energy);
+      text = `能量 +${energy}`;
+    }
+    effects.push({ type: "loot", x: chest.x, y: chest.y, time: 0.45, total: 0.45, radius: 54 });
+    showMessage(text, 0.95);
+  }
+
+  function interact() {
+    if (state.nearHostage) {
+      rescueHostage(state.nearHostage);
+      return;
+    }
+    if (state.nearChest) {
+      openChest(state.nearChest);
+      return;
+    }
+    startLockpick();
+  }
+
+  function rescueHostage(hostage) {
+    if (!hostage || hostage.dead || hostage.rescued) return;
+    hostage.rescued = true;
+    state.rescuedHostages += 1;
+    effects.push({ type: "loot", x: hostage.x, y: hostage.y, time: 0.45, total: 0.45, radius: 46 });
+    showMessage(`已解救 ${state.rescuedHostages}/${state.totalHostages}`, 1.0);
+    if (state.rescuedHostages >= state.totalHostages) {
+      state.mode = "win";
+      showMessage("所有人质已解救", 5);
+    }
+  }
+
+  function damageHostage(hostage, damage) {
+    if (!hostage || hostage.dead || hostage.rescued || damage <= 0) return;
+    hostage.hp -= damage;
+    effects.push({ type: "hit", x: hostage.x, y: hostage.y, time: 0.18, total: 0.18, color: "#f8f4ce" });
+    if (hostage.hp <= 0) {
+      hostage.dead = true;
+      state.mode = "dead";
+      player.lockpick = null;
+      showMessage("人质死亡，任务失败", 5);
+    }
+  }
+
+  function startLockpick() {
+    if (player.lockpick) return;
+    const room = nearestLockedDoor();
+    if (!room) {
+      showMessage("附近没有锁", 0.8);
+      return;
+    }
+    player.lockpick = { room, time: 0, total: 7 };
+    currentWeaponState().reload = 0;
+    player.skillReady = false;
+    showMessage("开始撬锁", 1.0);
+  }
+
+  function reloadPlayer() {
+    const weapon = currentWeaponState();
+    const def = currentWeaponDef();
+    if (!weapon || weapon.reload > 0 || weapon.clip >= def.clipSize || weapon.reserve <= 0 || player.lockpick) return;
+    weapon.reload = def.reload;
+    player.skillReady = false;
+    showMessage("换弹中", 0.7);
+  }
+
+  function currentWeaponState() {
+    return player.weapon === "sidearm" ? player.sidearm : player.primary;
+  }
+
+  function currentWeaponDef() {
+    return WEAPONS[currentWeaponState().id] || WEAPONS.pistol;
+  }
+
+  function weaponSpread(def) {
+    if (def.auto && player.fireMode === "semi") return def.semiSpread;
+    return def.spread;
+  }
+
+  function firePlayer() {
+    const weapon = currentWeaponState();
+    const def = currentWeaponDef();
+    if (state.mode !== "play" || player.lockpick || weapon.reload > 0 || player.cooldown > 0) return;
+    if (weapon.clip <= 0) {
+      reloadPlayer();
+      return;
+    }
+    weapon.clip -= 1;
+    const spread = (seeded() - 0.5) * weaponSpread(def);
+    player.cooldown = def.auto && player.fireMode === "auto" ? def.cooldown : Math.max(def.cooldown, 0.17);
+    spawnBullet(player.x, player.y, player.angle + spread, "player", def.speed, def.damage, 2.0);
+    spawnMuzzle(player.x + Math.cos(player.angle) * 28, player.y + Math.sin(player.angle) * 28, player.angle, "#f5c64b");
+    state.shake = Math.max(state.shake, 3);
+    if (weapon.clip === 0) reloadPlayer();
+  }
+
+  function spawnBullet(x, y, angle, owner, speed, damage, life) {
+    bullets.push({
+      x: x + Math.cos(angle) * 28,
+      y: y + Math.sin(angle) * 28,
+      px: x,
+      py: y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      owner,
+      damage,
+      life
+    });
+  }
+
+  function spawnMuzzle(x, y, angle, color) {
+    effects.push({ type: "muzzle", x, y, angle, color, time: 0.08, total: 0.08 });
+  }
+
+  function throwBomb() {
+    if (state.mode !== "play" || player.lockpick || player.bombCooldown > 0) return;
+    if (player.bombs <= 0) {
+      showMessage("没有炸弹", 0.7);
+      return;
+    }
+    player.bombs -= 1;
+    player.bombCooldown = 0.45;
+    const power = clamp(dist(player.x, player.y, mouse.wx, mouse.wy), 80, 360);
+    const speed = 390 + power * 1.35;
+    bombs.push({
+      x: player.x + Math.cos(player.angle) * 24,
+      y: player.y + Math.sin(player.angle) * 24,
+      vx: Math.cos(player.angle) * speed,
+      vy: Math.sin(player.angle) * speed,
+      r: 10,
+      armed: false,
+      armTime: 0.45,
+      blink: 0,
+      life: 22,
+      stuck: false,
+      attachedTo: null,
+      offsetX: 0,
+      offsetY: 0
+    });
+    showMessage("炸弹投出", 0.7);
+  }
+
+  function throwFlashbang() {
+    if (state.mode !== "play" || player.lockpick || player.flashCooldown > 0) return;
+    if (player.flashes <= 0) {
+      showMessage("没有闪光弹", 0.7);
+      return;
+    }
+    player.flashes -= 1;
+    player.flashCooldown = 0.55;
+    const power = clamp(dist(player.x, player.y, mouse.wx, mouse.wy), 90, 390);
+    const speed = 430 + power * 1.15;
+    flashbangs.push({
+      x: player.x + Math.cos(player.angle) * 24,
+      y: player.y + Math.sin(player.angle) * 24,
+      vx: Math.cos(player.angle) * speed,
+      vy: Math.sin(player.angle) * speed,
+      r: 8,
+      fuse: FLASH_FUSE,
+      blink: 0,
+      life: FLASH_FUSE + 1.5
+    });
+    showMessage("闪光弹投出", 0.7);
+  }
+
+  function detonateBombs() {
+    if (state.mode !== "play") return;
+    const active = bombs.filter((bomb) => bomb.armed);
+    if (active.length === 0) {
+      showMessage("没有已部署炸弹", 0.65);
+      return;
+    }
+    active.forEach((bomb) => explodeAt(bomb.x, bomb.y));
+    for (let i = bombs.length - 1; i >= 0; i -= 1) {
+      if (bombs[i].armed) bombs.splice(i, 1);
+    }
+  }
+
+  function explodeAt(x, y) {
+    effects.push({ type: "explosion", x, y, time: 0.48, total: 0.48, radius: BOMB_RADIUS });
+    state.shake = Math.max(state.shake, 14);
+    for (let i = 0; i < 34; i += 1) {
+      const a = seeded() * TAU;
+      const s = 120 + seeded() * 360;
+      particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.35 + seeded() * 0.35, color: seeded() > 0.48 ? "#f2c24f" : "#d94d3f" });
+    }
+    breachDoorsAt(x, y);
+    enemies.forEach((enemy) => {
+      if (enemy.dead) return;
+      const distance = dist(x, y, enemy.x, enemy.y);
+      if (distance > BOMB_RADIUS || !lineClear(x, y, enemy.x, enemy.y)) return;
+      damageEnemy(enemy, BOMB_DAMAGE);
+    });
+    hostages.forEach((hostage) => {
+      if (hostage.dead || hostage.rescued) return;
+      const distance = dist(x, y, hostage.x, hostage.y);
+      if (distance > BOMB_RADIUS || !lineClear(x, y, hostage.x, hostage.y)) return;
+      damageHostage(hostage, BOMB_DAMAGE);
+    });
+    const playerDistance = dist(x, y, player.x, player.y);
+    if (playerDistance < 150 && lineClear(x, y, player.x, player.y)) {
+      damagePlayer(BOMB_DAMAGE);
+    }
+  }
+
+  function flashAt(x, y) {
+    effects.push({ type: "flash", x, y, time: 0.52, total: 0.52, radius: FLASH_RADIUS });
+    state.shake = Math.max(state.shake, 5);
+    for (let i = 0; i < 28; i += 1) {
+      const a = seeded() * TAU;
+      const s = 160 + seeded() * 480;
+      particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.25 + seeded() * 0.35, color: seeded() > 0.35 ? "#f7f2d0" : "#63d3c4" });
+    }
+    const stunned = stunEnemiesAt(x, y);
+    showMessage(stunned > 0 ? `眩晕 ${stunned} 人` : "闪光弹爆开", 0.85);
+  }
+
+  function prepareSkill() {
+    if (player.energy < SKILL_COST) {
+      showMessage(`能量 ${player.energy}/${SKILL_COST}`, 0.85);
+      return;
+    }
+    if (state.selectedSkill === "cannon") {
+      if (player.skillReady) {
+        player.skillReady = false;
+        player.cannonShots = 0;
+        showMessage("大招取消", 0.85);
+        return;
+      }
+      player.energy -= SKILL_COST;
+      player.cannonShots = CANNON_SHOTS;
+      player.skillReady = true;
+      showMessage("致命射击准备", 0.85);
+      return;
+    }
+    player.skillReady = !player.skillReady;
+    showMessage(player.skillReady ? "力挽狂澜准备" : "大招取消", 0.85);
+  }
+
+  function doorInShockwave(room, x1, y1, x2, y2, halfWidth) {
+    const d = room.doorRect;
+    const samples = [
+      [d.x + d.w / 2, d.y + d.h / 2],
+      [d.x, d.y],
+      [d.x + d.w, d.y],
+      [d.x + d.w, d.y + d.h],
+      [d.x, d.y + d.h]
+    ];
+    return samples.some((point) => distanceToSegment(point[0], point[1], x1, y1, x2, y2) <= halfWidth + 12);
+  }
+
+  function castSkill() {
+    if (state.mode !== "play") return false;
+    if (!player.skillReady) return false;
+    if (state.selectedSkill === "cannon") return castCannon();
+    if (player.energy < SKILL_COST) {
+      player.skillReady = false;
+      showMessage(`能量 ${player.energy}/${SKILL_COST}`, 0.85);
+      return true;
+    }
+
+    player.energy -= SKILL_COST;
+    player.skillReady = false;
+    const angle = player.angle;
+    const x1 = player.x + Math.cos(angle) * 28;
+    const y1 = player.y + Math.sin(angle) * 28;
+    const x2 = x1 + Math.cos(angle) * SKILL_RANGE;
+    const y2 = y1 + Math.sin(angle) * SKILL_RANGE;
+    const halfWidth = SKILL_WIDTH / 2;
+    let stunned = 0;
+    let breached = 0;
+
+    rooms.forEach((room) => {
+      if (room.locked && doorInShockwave(room, x1, y1, x2, y2, halfWidth)) {
+        if (breachRoomDoor(room)) breached += 1;
+      }
+    });
+
+    enemies.forEach((enemy) => {
+      if (enemy.dead) return;
+      if (distanceToSegment(enemy.x, enemy.y, x1, y1, x2, y2) > halfWidth + enemy.r) return;
+      stunEnemy(enemy, SKILL_STUN_TIME);
+      effects.push({ type: "hit", x: enemy.x, y: enemy.y, time: 0.2, total: 0.2, color: "#f8f4ce" });
+      stunned += 1;
+    });
+
+    effects.push({ type: "shockwave", x: x1, y: y1, angle, time: 0.42, total: 0.42, range: SKILL_RANGE, width: SKILL_WIDTH });
+    state.shake = Math.max(state.shake, 10);
+    showMessage(stunned > 0 || breached > 0 ? `力挽狂澜命中 ${stunned}` : "力挽狂澜", 0.95);
+    return true;
+  }
+
+  function castCannon() {
+    if (player.cannonShots <= 0) {
+      player.skillReady = false;
+      return true;
+    }
+    const angle = player.angle;
+    const x1 = player.x + Math.cos(angle) * 30;
+    const y1 = player.y + Math.sin(angle) * 30;
+    const x2 = x1 + Math.cos(angle) * CANNON_RANGE;
+    const y2 = y1 + Math.sin(angle) * CANNON_RANGE;
+    let hits = 0;
+    enemies.forEach((enemy) => {
+      if (enemy.dead) return;
+      if (distanceToSegment(enemy.x, enemy.y, x1, y1, x2, y2) <= CANNON_WIDTH + enemy.r) {
+        damageEnemy(enemy, CANNON_DAMAGE);
+        hits += 1;
+      }
+    });
+    hostages.forEach((hostage) => {
+      if (hostage.dead || hostage.rescued) return;
+      if (distanceToSegment(hostage.x, hostage.y, x1, y1, x2, y2) <= CANNON_WIDTH + hostage.r) {
+        damageHostage(hostage, CANNON_DAMAGE);
+      }
+    });
+    player.cannonShots -= 1;
+    if (player.cannonShots <= 0) player.skillReady = false;
+    effects.push({ type: "laser", x: x1, y: y1, angle, time: 0.28, total: 0.28, range: CANNON_RANGE, width: CANNON_WIDTH * 2 });
+    state.shake = Math.max(state.shake, 9);
+    showMessage(`致命射击 ${player.cannonShots}/3`, 0.75);
+    return true;
+  }
+
+  function damageEnemy(enemy, damage) {
+    enemy.hp -= damage;
+    enemy.alert = true;
+    enemy.room.alert = true;
+    effects.push({ type: "hit", x: enemy.x, y: enemy.y, time: 0.18, total: 0.18, color: "#f0efe4" });
+    if (enemy.hp <= 0 && !enemy.dead) {
+      enemy.dead = true;
+      state.killed += 1;
+      grantEnergy(1);
+      for (let i = 0; i < 14; i += 1) {
+        const a = seeded() * TAU;
+        const s = 40 + seeded() * 110;
+        particles.push({ x: enemy.x, y: enemy.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.4 + seeded() * 0.45, color: "#8b1f1b" });
+      }
+      maybeDropRoomChest(enemy.room);
+      showMessage(`击倒敌人 ${state.killed}/${state.totalEnemies}`, 1.0);
+    }
+  }
+
+  function damagePlayer(damage) {
+    if (state.mode !== "play" || damage <= 0) return;
+    player.hp = Math.max(0, player.hp - damage);
+    player.hurtFlash = 0.22;
+    state.shake = Math.max(state.shake, 7);
+    if (player.hp <= 0) {
+      state.mode = "dead";
+      player.lockpick = null;
+      showMessage("干员倒下，任务失败", 5);
+    }
+  }
+
+  function fireEnemy(enemy) {
+    if (enemy.reload > 0 || enemy.cooldown > 0 || enemy.dead || enemy.stunned > 0 || enemy.reactionDelay > 0) return;
+    if (enemy.ammo <= 0) {
+      enemy.reload = 1.55;
+      return;
+    }
+    const base = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+    const miss = (seeded() - 0.5) * 0.28;
+    enemy.angle = base;
+    enemy.ammo -= 1;
+    enemy.cooldown = 0.52 + seeded() * 0.38;
+    spawnBullet(enemy.x, enemy.y, base + miss, "enemy", 900, 18, 2.2);
+    spawnMuzzle(enemy.x + Math.cos(base) * 27, enemy.y + Math.sin(base) * 27, base, "#ff8d42");
+    if (enemy.ammo <= 0) enemy.reload = 1.65;
+  }
+
+  function updatePlayer(dt) {
+    if (player.cooldown > 0) player.cooldown = Math.max(0, player.cooldown - dt);
+    if (player.bombCooldown > 0) player.bombCooldown = Math.max(0, player.bombCooldown - dt);
+    if (player.flashCooldown > 0) player.flashCooldown = Math.max(0, player.flashCooldown - dt);
+    if (player.hurtFlash > 0) player.hurtFlash = Math.max(0, player.hurtFlash - dt);
+
+    player.angle = Math.atan2(mouse.wy - player.y, mouse.wx - player.x);
+
+    [player.primary, player.sidearm].forEach((weapon) => {
+      if (weapon.reload > 0) {
+        const def = WEAPONS[weapon.id] || WEAPONS.pistol;
+        weapon.reload -= dt;
+        if (weapon.reload <= 0) {
+          const need = def.clipSize - weapon.clip;
+          const take = Math.min(need, weapon.reserve);
+          weapon.clip += take;
+          weapon.reserve -= take;
+          weapon.reload = 0;
+        }
+      }
+    });
+
+    if (player.lockpick) {
+      const room = player.lockpick.room;
+      const d = room.doorRect;
+      const cx = d.x + d.w / 2;
+      const cy = d.y + d.h / 2;
+      player.angle = Math.atan2(cy - player.y, cx - player.x);
+      if (dist(player.x, player.y, cx, cy) > 110 || !room.locked) {
+        player.lockpick = null;
+        showMessage("撬锁取消", 0.8);
+      } else {
+        player.lockpick.time += dt;
+        if (player.lockpick.time >= player.lockpick.total) {
+          room.locked = false;
+          room.alert = true;
+          player.lockpick = null;
+          maybeDropRoomChest(room);
+          showMessage(`${room.label} 已打开`, 1.2);
+        }
+      }
+      return;
+    }
+
+    let dx = 0;
+    let dy = 0;
+    if (keys.has("w")) dy -= 1;
+    if (keys.has("s")) dy += 1;
+    if (keys.has("a")) dx -= 1;
+    if (keys.has("d")) dx += 1;
+    const mag = Math.hypot(dx, dy) || 1;
+    moveCircle(player, (dx / mag) * player.speed * dt, (dy / mag) * player.speed * dt);
+
+    if (mouse.down && currentWeaponDef().auto && player.fireMode === "auto") {
+      firePlayer();
+    }
+  }
+
+  function chooseEnemyTarget(enemy) {
+    const pad = WALL + enemy.r + 8;
+    for (let i = 0; i < 18; i += 1) {
+      const x = enemy.room.x + pad + seeded() * (enemy.room.w - pad * 2);
+      const y = enemy.room.y + pad + seeded() * (enemy.room.h - pad * 2);
+      if (canStandAt(x, y, enemy.r)) {
+        enemy.targetX = x;
+        enemy.targetY = y;
+        return;
+      }
+    }
+    enemy.targetX = enemy.x;
+    enemy.targetY = enemy.y;
+  }
+
+  function updateEnemies(dt) {
+    enemies.forEach((enemy) => {
+      if (enemy.dead) return;
+      if (enemy.cooldown > 0) enemy.cooldown = Math.max(0, enemy.cooldown - dt);
+      if (enemy.reload > 0) {
+        enemy.reload -= dt;
+        if (enemy.reload <= 0) {
+          enemy.reload = 0;
+          enemy.ammo = 7;
+        }
+      }
+      if (enemy.stunned > 0) {
+        enemy.stunned = Math.max(0, enemy.stunned - dt);
+        enemy.angle += Math.sin(performance.now() * 0.012 + enemy.x) * dt * 0.45;
+        return;
+      }
+      if (enemy.reactionDelay > 0) {
+        enemy.reactionDelay = Math.max(0, enemy.reactionDelay - dt);
+        return;
+      }
+
+      const distance = dist(enemy.x, enemy.y, player.x, player.y);
+      const canSee = state.mode === "play" && distance < 640 && lineClear(enemy.x, enemy.y, player.x, player.y);
+      if (canSee || enemy.room.alert) enemy.alert = true;
+
+      let vx = 0;
+      let vy = 0;
+      if (canSee) {
+        const a = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+        enemy.angle = a;
+        if (distance < 210) {
+          vx -= Math.cos(a) * enemy.speed;
+          vy -= Math.sin(a) * enemy.speed;
+        } else if (distance > 350) {
+          vx += Math.cos(a) * enemy.speed * 0.54;
+          vy += Math.sin(a) * enemy.speed * 0.54;
+        }
+        const strafe = Math.sin(performance.now() * 0.002 + enemy.x) > 0 ? 1 : -1;
+        vx += -Math.sin(a) * enemy.speed * 0.34 * strafe;
+        vy += Math.cos(a) * enemy.speed * 0.34 * strafe;
+        fireEnemy(enemy);
+      } else {
+        enemy.wander -= dt;
+        if (enemy.wander <= 0 || dist(enemy.x, enemy.y, enemy.targetX, enemy.targetY) < 22) {
+          chooseEnemyTarget(enemy);
+          enemy.wander = 1.2 + seeded() * 2.4;
+        }
+        const a = Math.atan2(enemy.targetY - enemy.y, enemy.targetX - enemy.x);
+        enemy.angle = a;
+        vx += Math.cos(a) * enemy.speed * 0.45;
+        vy += Math.sin(a) * enemy.speed * 0.45;
+      }
+
+      const oldX = enemy.x;
+      const oldY = enemy.y;
+      moveCircle(enemy, vx * dt, vy * dt);
+      const minX = enemy.room.x + WALL + enemy.r;
+      const maxX = enemy.room.x + enemy.room.w - WALL - enemy.r;
+      const minY = enemy.room.y + WALL + enemy.r;
+      const maxY = enemy.room.y + enemy.room.h - WALL - enemy.r;
+      enemy.x = clamp(enemy.x, minX, maxX);
+      enemy.y = clamp(enemy.y, minY, maxY);
+      if (!canStandAt(enemy.x, enemy.y, enemy.r)) {
+        enemy.x = oldX;
+        enemy.y = oldY;
+        chooseEnemyTarget(enemy);
+      }
+    });
+  }
+
+  function updateBullets(dt) {
+    const walls = colliders();
+    for (let i = bullets.length - 1; i >= 0; i -= 1) {
+      const bullet = bullets[i];
+      const oldX = bullet.x;
+      const oldY = bullet.y;
+      bullet.px = oldX;
+      bullet.py = oldY;
+      bullet.x += bullet.vx * dt;
+      bullet.y += bullet.vy * dt;
+      bullet.life -= dt;
+
+      let blocked = false;
+      for (let w = 0; w < walls.length; w += 1) {
+        if (segmentRect(oldX, oldY, bullet.x, bullet.y, walls[w])) {
+          blocked = true;
+          effects.push({ type: "spark", x: bullet.x, y: bullet.y, time: 0.15, total: 0.15, color: "#f5c64b" });
+          break;
+        }
+      }
+
+      if (!blocked && bullet.owner === "player") {
+        for (let e = 0; e < enemies.length; e += 1) {
+          const enemy = enemies[e];
+          if (enemy.dead) continue;
+          if (distanceToSegment(enemy.x, enemy.y, oldX, oldY, bullet.x, bullet.y) <= enemy.r + 3) {
+            damageEnemy(enemy, bullet.damage);
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      if (!blocked && bullet.owner === "player") {
+        for (let h = 0; h < hostages.length; h += 1) {
+          const hostage = hostages[h];
+          if (hostage.dead || hostage.rescued) continue;
+          if (distanceToSegment(hostage.x, hostage.y, oldX, oldY, bullet.x, bullet.y) <= hostage.r + 3) {
+            damageHostage(hostage, bullet.damage);
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      if (!blocked && bullet.owner === "enemy") {
+        if (distanceToSegment(player.x, player.y, oldX, oldY, bullet.x, bullet.y) <= player.r + 3) {
+          damagePlayer(bullet.damage);
+          blocked = true;
+        }
+      }
+
+      if (blocked || bullet.life <= 0) {
+        bullets.splice(i, 1);
+      }
+    }
+  }
+
+  function attachBombToEnemy(bomb, enemy) {
+    bomb.stuck = true;
+    bomb.attachedTo = { type: "enemy", target: enemy };
+    bomb.offsetX = 0;
+    bomb.offsetY = 0;
+    bomb.vx = 0;
+    bomb.vy = 0;
+    bomb.x = enemy.x;
+    bomb.y = enemy.y;
+    enemy.alert = true;
+    enemy.room.alert = true;
+    showMessage("炸弹已吸附", 0.55);
+  }
+
+  function attachBombToSurface(bomb, x, y) {
+    bomb.stuck = true;
+    bomb.attachedTo = { type: "surface" };
+    bomb.offsetX = 0;
+    bomb.offsetY = 0;
+    bomb.vx = 0;
+    bomb.vy = 0;
+    bomb.x = x;
+    bomb.y = y;
+    showMessage("炸弹已吸附", 0.55);
+  }
+
+  function updateBombs(dt) {
+    const walls = colliders();
+    for (let i = bombs.length - 1; i >= 0; i -= 1) {
+      const bomb = bombs[i];
+      bomb.life -= dt;
+      bomb.armTime -= dt;
+      bomb.blink += dt;
+      if (bomb.armTime <= 0) bomb.armed = true;
+      if (bomb.stuck) {
+        if (bomb.attachedTo && bomb.attachedTo.type === "enemy") {
+          const target = bomb.attachedTo.target;
+          bomb.x = target.x + bomb.offsetX;
+          bomb.y = target.y + bomb.offsetY;
+        }
+        if (bomb.life <= 0) bombs.splice(i, 1);
+        continue;
+      }
+
+      const oldX = bomb.x;
+      const oldY = bomb.y;
+
+      const nx = bomb.x + bomb.vx * dt;
+      const ny = bomb.y + bomb.vy * dt;
+      let hit = false;
+      for (let e = 0; e < enemies.length; e += 1) {
+        const enemy = enemies[e];
+        if (enemy.dead) continue;
+        if (distanceToSegment(enemy.x, enemy.y, oldX, oldY, nx, ny) <= enemy.r + bomb.r) {
+          attachBombToEnemy(bomb, enemy);
+          hit = true;
+          break;
+        }
+      }
+      for (let w = 0; w < walls.length; w += 1) {
+        if (hit) break;
+        if (segmentRect(oldX, oldY, nx, ny, walls[w])) {
+          attachBombToSurface(bomb, oldX, oldY);
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        bomb.x = nx;
+        bomb.y = ny;
+      }
+      bomb.vx *= Math.pow(0.18, dt);
+      bomb.vy *= Math.pow(0.18, dt);
+      if (Math.hypot(bomb.vx, bomb.vy) < 12) {
+        bomb.vx = 0;
+        bomb.vy = 0;
+      }
+      if (bomb.life <= 0) bombs.splice(i, 1);
+    }
+  }
+
+  function updateFlashbangs(dt) {
+    const walls = colliders();
+    for (let i = flashbangs.length - 1; i >= 0; i -= 1) {
+      const flash = flashbangs[i];
+      const oldX = flash.x;
+      const oldY = flash.y;
+      flash.fuse -= dt;
+      flash.life -= dt;
+      flash.blink += dt;
+      if (flash.fuse <= 0) {
+        flashAt(flash.x, flash.y);
+        flashbangs.splice(i, 1);
+        continue;
+      }
+
+      const nx = flash.x + flash.vx * dt;
+      const ny = flash.y + flash.vy * dt;
+      let hit = false;
+      for (let w = 0; w < walls.length; w += 1) {
+        if (segmentRect(oldX, oldY, nx, ny, walls[w])) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        flash.x = nx;
+        flash.y = ny;
+      } else {
+        flash.x = oldX;
+        flash.y = oldY;
+        flash.vx *= -0.24;
+        flash.vy *= -0.24;
+      }
+      flash.vx *= Math.pow(0.26, dt);
+      flash.vy *= Math.pow(0.26, dt);
+      if (Math.hypot(flash.vx, flash.vy) < 10) {
+        flash.vx = 0;
+        flash.vy = 0;
+      }
+      if (flash.life <= 0) flashbangs.splice(i, 1);
+    }
+  }
+
+  function updateEffects(dt) {
+    for (let i = effects.length - 1; i >= 0; i -= 1) {
+      effects[i].time -= dt;
+      if (effects[i].time <= 0) effects.splice(i, 1);
+    }
+    for (let i = particles.length - 1; i >= 0; i -= 1) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= Math.pow(0.08, dt);
+      p.vy *= Math.pow(0.08, dt);
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  function update(dt) {
+    updateCamera();
+    if (state.messageTime > 0) state.messageTime = Math.max(0, state.messageTime - dt);
+    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 18);
+    rooms.forEach((room) => {
+      if (room.breached > 0) room.breached = Math.max(0, room.breached - dt);
+    });
+    chests.forEach((chest) => {
+      if (chest.pulse > 0) chest.pulse = Math.max(0, chest.pulse - dt);
+    });
+    state.nearDoor = nearestLockedDoor();
+    state.nearChest = nearestChest();
+    state.nearHostage = nearestHostage();
+
+    if (state.mode === "play") {
+      updatePlayer(dt);
+      updateEnemies(dt);
+      updateBullets(dt);
+      updateBombs(dt);
+      updateFlashbangs(dt);
+    }
+    updateEffects(dt);
+    updateCamera();
+  }
+
+  function rectPath(context, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    context.beginPath();
+    context.moveTo(x + radius, y);
+    context.lineTo(x + w - radius, y);
+    context.quadraticCurveTo(x + w, y, x + w, y + radius);
+    context.lineTo(x + w, y + h - radius);
+    context.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    context.lineTo(x + radius, y + h);
+    context.quadraticCurveTo(x, y + h, x, y + h - radius);
+    context.lineTo(x, y + radius);
+    context.quadraticCurveTo(x, y, x + radius, y);
+    context.closePath();
+  }
+
+  function drawHatch(rect, color, step = 28, alpha = 0.22) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    ctx.clip();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 2;
+    for (let x = rect.x - rect.h; x < rect.x + rect.w + rect.h; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, rect.y + rect.h);
+      ctx.lineTo(x + rect.h, rect.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawMap() {
+    ctx.fillStyle = "#111013";
+    ctx.fillRect(camera.x - 120, camera.y - 120, screenW + 240, screenH + 240);
+
+    ctx.fillStyle = "#292725";
+    ctx.fillRect(world.x, world.y, world.w, world.h);
+    drawHatch(world, "#d9d0ad", 44, 0.04);
+
+    corridors.forEach((c, index) => {
+      ctx.fillStyle = index === 1 ? "#343028" : "#302f2f";
+      ctx.fillRect(c.x, c.y, c.w, c.h);
+      drawHatch(c, index === 1 ? "#e2b64d" : "#5ed0c3", 32, 0.09);
+    });
+
+    rooms.forEach((room) => {
+      ctx.fillStyle = room.locked ? "#373026" : "#38352f";
+      ctx.fillRect(room.x + WALL, room.y + WALL, room.w - WALL * 2, room.h - WALL * 2);
+      drawHatch({ x: room.x + WALL, y: room.y + WALL, w: room.w - WALL * 2, h: room.h - WALL * 2 }, room.locked ? "#c94437" : "#49c4b8", 30, 0.08);
+      ctx.save();
+      ctx.globalAlpha = 0.24;
+      ctx.fillStyle = "#f3e8bd";
+      ctx.font = "700 28px ui-sans-serif, system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(room.label, room.x + room.w / 2, room.y + room.h / 2);
+      ctx.restore();
+    });
+
+    coverRects.forEach((cover) => {
+      ctx.save();
+      ctx.fillStyle = cover.kind === "bed" || cover.kind === "sofa" ? "#476a64" : "#5d4935";
+      ctx.strokeStyle = "#09090b";
+      ctx.lineWidth = 5;
+      rectPath(ctx, cover.x, cover.y, cover.w, cover.h, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(242, 226, 176, 0.28)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cover.x + 10, cover.y + cover.h - 9);
+      ctx.lineTo(cover.x + cover.w - 10, cover.y + 9);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    staticWalls.forEach((wall) => {
+      ctx.fillStyle = wall.type === "outer" ? "#16110f" : "#1c1817";
+      ctx.strokeStyle = "#070707";
+      ctx.lineWidth = 6;
+      ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
+      ctx.strokeRect(wall.x, wall.y, wall.w, wall.h);
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = "#f1de9c";
+      for (let x = wall.x + 5; x < wall.x + wall.w; x += 22) {
+        for (let y = wall.y + 5; y < wall.y + wall.h; y += 22) {
+          ctx.fillRect(x, y, 3, 3);
+        }
+      }
+      ctx.restore();
+    });
+
+    rooms.forEach((room) => {
+      const d = room.doorRect;
+      ctx.save();
+      ctx.fillStyle = room.locked ? "#b4372f" : "#2f806f";
+      ctx.strokeStyle = "#080808";
+      ctx.lineWidth = 5;
+      rectPath(ctx, d.x, d.y, d.w, d.h, 3);
+      ctx.fill();
+      ctx.stroke();
+      if (!room.locked) {
+        ctx.globalAlpha = 0.38;
+        ctx.strokeStyle = "#a7f0db";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(d.x + d.w / 2, d.y + d.h / 2, 42, -0.8, 0.8);
+        ctx.stroke();
+        if (room.breached > 0) {
+          ctx.globalAlpha = room.breached;
+          ctx.strokeStyle = "#f2c34f";
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(d.x - 16, d.y - 16);
+          ctx.lineTo(d.x + d.w + 16, d.y + d.h + 16);
+          ctx.moveTo(d.x + d.w + 16, d.y - 16);
+          ctx.lineTo(d.x - 16, d.y + d.h + 16);
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = "#f0d06a";
+        ctx.beginPath();
+        ctx.arc(d.x + d.w / 2, d.y + d.h / 2, 7, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawActor(actor, color, accent, isPlayer = false) {
+    ctx.save();
+    ctx.translate(actor.x, actor.y);
+    ctx.rotate(actor.angle);
+    ctx.lineJoin = "round";
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.beginPath();
+    ctx.ellipse(3, 5, actor.r + 8, actor.r + 5, 0, 0, TAU);
+    ctx.fill();
+
+    ctx.strokeStyle = "#050505";
+    ctx.lineWidth = 5;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(0, 0, actor.r, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(actor.r - 1, 0);
+    ctx.lineTo(4, -9);
+    ctx.lineTo(4, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#171717";
+    ctx.strokeStyle = "#050505";
+    ctx.lineWidth = 4;
+    rectPath(ctx, 10, -5, 26, 10, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = isPlayer ? "#f4e4aa" : "#f08b43";
+    ctx.fillRect(32, -2, 7, 4);
+    ctx.restore();
+  }
+
+  function drawEnemies() {
+    enemies.forEach((enemy) => {
+      if (enemy.dead) {
+        ctx.save();
+        ctx.translate(enemy.x, enemy.y);
+        ctx.rotate(enemy.angle);
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = "#3b1412";
+        ctx.strokeStyle = "#080808";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 20, 12, 0, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        return;
+      }
+      const stunned = enemy.stunned > 0;
+      drawActor(enemy, stunned ? "#9b8c45" : "#a93631", stunned ? "#f8f4ce" : "#f0c255");
+      if (stunned || enemy.reactionDelay > 0) {
+        ctx.save();
+        ctx.translate(enemy.x, enemy.y);
+        ctx.strokeStyle = stunned ? "#f8f4ce" : "#f2c34f";
+        ctx.globalAlpha = stunned ? 0.82 : 0.55;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, enemy.r + 9 + Math.sin(performance.now() * 0.014) * 3, 0, TAU);
+        ctx.stroke();
+        if (stunned) {
+          ctx.beginPath();
+          ctx.moveTo(-12, -28);
+          ctx.lineTo(0, -42);
+          ctx.lineTo(12, -28);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.translate(enemy.x, enemy.y - 30);
+      ctx.fillStyle = "rgba(0,0,0,0.64)";
+      ctx.fillRect(-22, -4, 44, 8);
+      ctx.fillStyle = "#d94d3f";
+      ctx.fillRect(-22, -4, 44 * clamp(enemy.hp / ENEMY_MAX_HP, 0, 1), 8);
+      ctx.restore();
+    });
+  }
+
+  function drawHostages() {
+    hostages.forEach((hostage) => {
+      if (hostage.rescued) return;
+      ctx.save();
+      ctx.translate(hostage.x, hostage.y);
+      hostage.pulse += 0.025;
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.beginPath();
+      ctx.ellipse(2, 4, hostage.r + 7, hostage.r + 4, 0, 0, TAU);
+      ctx.fill();
+      ctx.globalAlpha = hostage.dead ? 0.48 : 1;
+      ctx.fillStyle = hostage.dead ? "#4a3a30" : "#d6bd61";
+      ctx.strokeStyle = "#050505";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, hostage.r, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+      if (!hostage.dead) {
+        ctx.strokeStyle = "#f8f4ce";
+        ctx.globalAlpha = 0.55 + Math.sin(hostage.pulse) * 0.2;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, hostage.r + 8, 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "rgba(0,0,0,0.64)";
+        ctx.fillRect(-20, -30, 40, 7);
+        ctx.fillStyle = "#50c8ad";
+        ctx.fillRect(-20, -30, 40 * clamp(hostage.hp / HOSTAGE_MAX_HP, 0, 1), 7);
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawBullets() {
+    bullets.forEach((bullet) => {
+      ctx.save();
+      ctx.strokeStyle = bullet.owner === "player" ? "#fff0a8" : "#ff9952";
+      ctx.lineWidth = bullet.owner === "player" ? 3 : 2.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(bullet.x, bullet.y);
+      ctx.lineTo(bullet.x - bullet.vx * 0.025, bullet.y - bullet.vy * 0.025);
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  function drawBombs() {
+    bombs.forEach((bomb) => {
+      ctx.save();
+      ctx.translate(bomb.x, bomb.y);
+      ctx.fillStyle = "#151515";
+      ctx.strokeStyle = "#030303";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, bomb.r, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = bomb.armed && Math.sin(bomb.blink * 16) > 0 ? "#e14f3f" : "#50c8ad";
+      ctx.beginPath();
+      ctx.arc(2, -2, 3.5, 0, TAU);
+      ctx.fill();
+      if (bomb.stuck) {
+        ctx.strokeStyle = "#f2c34f";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-12, -8);
+        ctx.lineTo(-4, -2);
+        ctx.moveTo(-12, 8);
+        ctx.lineTo(-4, 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawFlashbangs() {
+    flashbangs.forEach((flash) => {
+      ctx.save();
+      ctx.translate(flash.x, flash.y);
+      ctx.rotate(flash.blink * 5);
+      ctx.fillStyle = "#e7e4cf";
+      ctx.strokeStyle = "#050505";
+      ctx.lineWidth = 4;
+      rectPath(ctx, -8, -5, 16, 10, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = Math.sin(flash.blink * 18) > 0 ? "#f8f4ce" : "#63d3c4";
+      ctx.beginPath();
+      ctx.arc(5, 0, 3, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function drawChests() {
+    chests.forEach((chest) => {
+      ctx.save();
+      ctx.translate(chest.x, chest.y);
+      const glow = chest.opened ? 0 : 0.45 + Math.sin(performance.now() * 0.006 + chest.x) * 0.16;
+      if (!chest.opened) {
+        ctx.globalAlpha = glow;
+        ctx.strokeStyle = "#f0d06a";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, chest.r + 10, 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = chest.opened ? "#3a3123" : "#6a4b2c";
+      ctx.strokeStyle = "#050505";
+      ctx.lineWidth = 5;
+      rectPath(ctx, -22, -16, 44, 32, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = chest.opened ? "#2f806f" : "#f0d06a";
+      ctx.fillRect(-5, -16, 10, 32);
+      ctx.fillStyle = chest.opened ? "#151515" : "#e8dfc7";
+      ctx.beginPath();
+      ctx.arc(0, 0, 5, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function drawEffects() {
+    particles.forEach((p) => {
+      ctx.save();
+      ctx.globalAlpha = clamp(p.life * 2.5, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.2, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    effects.forEach((effect) => {
+      const t = 1 - effect.time / effect.total;
+      ctx.save();
+      if (effect.type === "muzzle") {
+        ctx.translate(effect.x, effect.y);
+        ctx.rotate(effect.angle);
+        ctx.globalAlpha = 1 - t;
+        ctx.fillStyle = effect.color;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(28, -9);
+        ctx.lineTo(22, 0);
+        ctx.lineTo(28, 9);
+        ctx.closePath();
+        ctx.fill();
+      } else if (effect.type === "explosion") {
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = "#f2c34f";
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, effect.radius * t, 0, TAU);
+        ctx.stroke();
+        ctx.fillStyle = `rgba(217,77,63,${0.18 * (1 - t)})`;
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, effect.radius * t * 0.62, 0, TAU);
+        ctx.fill();
+      } else if (effect.type === "flash") {
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = "#f8f4ce";
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, effect.radius * t, 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = 0.34 * (1 - t);
+        ctx.fillStyle = "#f8f4ce";
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, effect.radius * t * 0.62, 0, TAU);
+        ctx.fill();
+      } else if (effect.type === "breach") {
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = "#f2c34f";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, effect.radius * t, 0, TAU);
+        ctx.stroke();
+      } else if (effect.type === "loot") {
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = "#50c8ad";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, effect.radius * t, 0, TAU);
+        ctx.stroke();
+      } else if (effect.type === "shockwave") {
+        const travel = effect.range * Math.min(1, t * 1.25);
+        ctx.translate(effect.x, effect.y);
+        ctx.rotate(effect.angle);
+        ctx.globalAlpha = 0.36 * (1 - t);
+        ctx.fillStyle = "#f8f4ce";
+        ctx.fillRect(0, -effect.width / 2, travel, effect.width);
+        ctx.globalAlpha = 0.86 * (1 - t);
+        ctx.strokeStyle = "#50c8ad";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(travel, -effect.width / 2);
+        ctx.lineTo(travel, effect.width / 2);
+        ctx.stroke();
+      } else if (effect.type === "laser") {
+        ctx.translate(effect.x, effect.y);
+        ctx.rotate(effect.angle);
+        ctx.globalAlpha = 0.9 * (1 - t);
+        ctx.fillStyle = "#f8f4ce";
+        ctx.fillRect(0, -effect.width / 2, effect.range, effect.width);
+        ctx.globalAlpha = 1 - t;
+        ctx.fillStyle = "#50c8ad";
+        ctx.fillRect(0, -5, effect.range, 10);
+      } else if (effect.type === "spark") {
+        ctx.globalAlpha = 1 - t;
+        ctx.fillStyle = effect.color;
+        ctx.beginPath();
+        ctx.arc(effect.x, effect.y, 8 * (1 - t), 0, TAU);
+        ctx.fill();
+      } else if (effect.type === "hit") {
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = effect.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(effect.x - 10, effect.y - 10);
+        ctx.lineTo(effect.x + 10, effect.y + 10);
+        ctx.moveTo(effect.x + 10, effect.y - 10);
+        ctx.lineTo(effect.x - 10, effect.y + 10);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawPrompt() {
+    let cx = 0;
+    let cy = 0;
+    let prompt = "";
+    let isLockpick = false;
+    if (player.lockpick) {
+      const d = player.lockpick.room.doorRect;
+      cx = d.x + d.w / 2;
+      cy = d.y + d.h / 2;
+      isLockpick = true;
+    } else if (state.nearHostage) {
+      cx = state.nearHostage.x;
+      cy = state.nearHostage.y;
+      prompt = "F  解救人质";
+    } else if (state.nearChest) {
+      cx = state.nearChest.x;
+      cy = state.nearChest.y;
+      prompt = "F  打开补给箱";
+    } else if (state.nearDoor) {
+      const d = state.nearDoor.doorRect;
+      cx = d.x + d.w / 2;
+      cy = d.y + d.h / 2;
+      prompt = "F  撬锁";
+    } else {
+      return;
+    }
+    const sx = cx - camera.x;
+    const sy = cy - camera.y - 58;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(sx, sy);
+    ctx.fillStyle = "rgba(8,8,8,0.84)";
+    ctx.strokeStyle = "#f0d06a";
+    ctx.lineWidth = 2;
+    rectPath(ctx, -72, -22, 144, 44, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#f1dfad";
+    ctx.font = "800 13px ui-sans-serif, system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    if (isLockpick) {
+      const p = clamp(player.lockpick.time / player.lockpick.total, 0, 1);
+      ctx.fillText("撬锁中", 0, -5);
+      ctx.fillStyle = "#151515";
+      ctx.fillRect(-50, 9, 100, 7);
+      ctx.fillStyle = "#50c8ad";
+      ctx.fillRect(-50, 9, 100 * p, 7);
+    } else {
+      ctx.fillText(prompt, 0, 0);
+    }
+    ctx.restore();
+  }
+
+  function drawFog() {
+    fogCtx.clearRect(0, 0, screenW, screenH);
+    fogCtx.globalCompositeOperation = "source-over";
+    fogCtx.fillStyle = "rgba(2, 2, 6, 0.985)";
+    fogCtx.fillRect(0, 0, screenW, screenH);
+
+    const px = player.x - camera.x;
+    const py = player.y - camera.y;
+    fogCtx.globalCompositeOperation = "destination-out";
+
+    const vision = 172;
+    const circle = fogCtx.createRadialGradient(px, py, vision * 0.36, px, py, vision);
+    circle.addColorStop(0, "rgba(0,0,0,1)");
+    circle.addColorStop(0.68, "rgba(0,0,0,0.92)");
+    circle.addColorStop(1, "rgba(0,0,0,0)");
+    fogCtx.fillStyle = circle;
+    fogCtx.beginPath();
+    fogCtx.arc(px, py, vision, 0, TAU);
+    fogCtx.fill();
+
+    if (player.flashlight) {
+      const range = 570;
+      const spread = 0.48;
+      fogCtx.save();
+      fogCtx.translate(px, py);
+      fogCtx.rotate(player.angle);
+      fogCtx.beginPath();
+      fogCtx.moveTo(0, 0);
+      fogCtx.arc(0, 0, range, -spread, spread);
+      fogCtx.closePath();
+      fogCtx.clip();
+      const beam = fogCtx.createLinearGradient(0, 0, range, 0);
+      beam.addColorStop(0, "rgba(0,0,0,0.95)");
+      beam.addColorStop(0.58, "rgba(0,0,0,0.73)");
+      beam.addColorStop(1, "rgba(0,0,0,0)");
+      fogCtx.fillStyle = beam;
+      fogCtx.fillRect(0, -range * 0.58, range, range * 1.16);
+      fogCtx.restore();
+    }
+
+    fogCtx.globalCompositeOperation = "source-over";
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.drawImage(fogCanvas, 0, 0, screenW, screenH);
+    if (player.flashlight) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.translate(px, py);
+      ctx.rotate(player.angle);
+      const glow = ctx.createLinearGradient(0, 0, 500, 0);
+      glow.addColorStop(0, "rgba(240,214,106,0.12)");
+      glow.addColorStop(1, "rgba(240,214,106,0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 520, -0.42, 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawHud() {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const compact = screenW < 430;
+    const panelX = compact ? 12 : 18;
+    const panelY = compact ? 12 : 18;
+    const panelW = compact ? Math.max(292, screenW - 24) : 430;
+    const panelH = compact ? 132 : 114;
+    ctx.fillStyle = "rgba(6,6,7,0.84)";
+    ctx.strokeStyle = "rgba(239,221,171,0.78)";
+    ctx.lineWidth = 2;
+    rectPath(ctx, panelX, panelY, panelW, panelH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#f0e4bd";
+    ctx.font = "900 17px ui-sans-serif, system-ui";
+    ctx.fillText("近距突入", panelX + 17, panelY + 26);
+
+    ctx.font = "800 13px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#c9c1aa";
+    const firstCol = panelX + 17;
+    const secondCol = compact ? panelX + Math.min(178, panelW - 148) : panelX + 190;
+    const hpY = panelY + (compact ? 59 : 58);
+    const row2Y = panelY + (compact ? 84 : 81);
+    const row3Y = panelY + (compact ? 106 : 104);
+    const row4Y = panelY + 126;
+    ctx.fillText("生命", firstCol, hpY);
+    ctx.fillStyle = "#1a1715";
+    ctx.fillRect(firstCol + 28, hpY - 12, 104, 13);
+    ctx.fillStyle = player.hp > 32 ? "#50c8ad" : "#d94d3f";
+    ctx.fillRect(firstCol + 28, hpY - 12, 104 * clamp(player.hp / 100, 0, 1), 13);
+    ctx.strokeStyle = "#050505";
+    ctx.strokeRect(firstCol + 28, hpY - 12, 104, 13);
+
+    const activeWeapon = currentWeaponState();
+    const activeDef = currentWeaponDef();
+    const weaponText = player.skillReady
+      ? (state.selectedSkill === "cannon" ? `致命射击 ${player.cannonShots}/3` : "力挽狂澜")
+      : `${activeDef.label} ${activeWeapon.clip}/${activeWeapon.reserve}`;
+    ctx.fillStyle = player.skillReady ? "#f2c34f" : "#f1dfad";
+    ctx.fillText(weaponText, secondCol, hpY);
+    ctx.fillStyle = "#c9c1aa";
+    ctx.fillText(`敌人 ${state.totalEnemies - state.killed}`, firstCol, row2Y);
+    ctx.fillText(`人质 ${state.rescuedHostages}/${state.totalHostages}`, secondCol, row2Y);
+    ctx.fillText(`医疗包 ${player.medkits}`, firstCol, row3Y);
+    ctx.fillStyle = player.skillReady ? "#f2c34f" : "#c9c1aa";
+    ctx.fillText("能量", secondCol, row3Y);
+    const energyX = secondCol + 66;
+    const energyY = row3Y - 12;
+    for (let i = 0; i < SKILL_COST; i += 1) {
+      ctx.fillStyle = i < player.energy ? (player.skillReady ? "#f2c34f" : "#50c8ad") : "#1a1715";
+      ctx.fillRect(energyX + i * 16, energyY, 11, 13);
+      ctx.strokeStyle = "#050505";
+      ctx.strokeRect(energyX + i * 16, energyY, 11, 13);
+    }
+    if (compact) {
+      ctx.fillStyle = player.skillReady ? "#f2c34f" : "#f1dfad";
+      ctx.fillText(player.skillReady ? "X 大招" : `模式 ${player.fireMode === "semi" ? "单发" : "自动"}`, firstCol, row4Y);
+    }
+
+    const reloadingWeapon = currentWeaponState();
+    if (reloadingWeapon.reload > 0) {
+      const p = 1 - reloadingWeapon.reload / currentWeaponDef().reload;
+      ctx.fillStyle = "rgba(6,6,7,0.86)";
+      rectPath(ctx, screenW / 2 - 86, screenH - 76, 172, 30, 7);
+      ctx.fill();
+      ctx.fillStyle = "#1a1715";
+      ctx.fillRect(screenW / 2 - 66, screenH - 58, 132, 8);
+      ctx.fillStyle = "#f0d06a";
+      ctx.fillRect(screenW / 2 - 66, screenH - 58, 132 * p, 8);
+    }
+
+    if (state.messageTime > 0 || state.mode !== "play") {
+      ctx.font = "900 24px ui-sans-serif, system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const text = state.mode === "win" ? "任务完成" : state.mode === "dead" ? "任务失败" : state.message;
+      const sub = state.mode === "win" || state.mode === "dead" ? "回车重新开始" : "";
+      const width = Math.max(230, ctx.measureText(text).width + 52);
+      const messageY = screenW < 820 ? panelY + panelH + 12 : 30;
+      ctx.fillStyle = "rgba(6,6,7,0.88)";
+      ctx.strokeStyle = state.mode === "dead" ? "#d94d3f" : "#f0d06a";
+      rectPath(ctx, screenW / 2 - width / 2, messageY, width, sub ? 82 : 48, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = state.mode === "dead" ? "#ffafa4" : "#f1dfad";
+      ctx.fillText(text, screenW / 2, messageY + (sub ? 28 : 24));
+      if (sub) {
+        ctx.font = "800 12px ui-sans-serif, system-ui";
+        ctx.fillStyle = "#c9c1aa";
+        ctx.fillText(sub, screenW / 2, messageY + 58);
+      }
+    }
+
+    if (player.hurtFlash > 0) {
+      ctx.globalAlpha = player.hurtFlash / 0.22;
+      ctx.fillStyle = "rgba(180, 35, 28, 0.22)";
+      ctx.fillRect(0, 0, screenW, screenH);
+    }
+    ctx.restore();
+  }
+
+  function drawKeybindOverlay() {
+    if (state.mode !== "play") return;
+    const lines = [
+      "WASD  移动",
+      "鼠标左键  射击/投掷/释放",
+      "鼠标右键  引爆炸弹",
+      "1  主武器",
+      "2  手枪",
+      "3  医疗包",
+      "E  炸弹",
+      "Q  闪光弹",
+      "R  换弹",
+      "F  交互/撬锁/解救",
+      "T  手电筒",
+      "X  大招",
+      "B  单发/自动"
+    ];
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = 226;
+    const lineH = 18;
+    const h = 26 + lines.length * lineH;
+    const x = Math.max(12, screenW - w - 16);
+    const y = 16;
+    ctx.fillStyle = "rgba(6,6,7,0.78)";
+    ctx.strokeStyle = "rgba(80, 200, 173, 0.62)";
+    ctx.lineWidth = 2;
+    rectPath(ctx, x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = "900 13px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#f0e4bd";
+    ctx.fillText("快捷键", x + 14, y + 17);
+    ctx.font = "800 12px ui-sans-serif, system-ui";
+    lines.forEach((line, index) => {
+      ctx.fillStyle = index % 2 === 0 ? "#c9c1aa" : "#f1dfad";
+      ctx.fillText(line, x + 14, y + 38 + index * lineH);
+    });
+    ctx.restore();
+  }
+
+  function drawCrosshair() {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(mouse.x, mouse.y);
+    ctx.strokeStyle = player.skillReady ? "#f2c34f" : "#f1dfad";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0, TAU);
+    ctx.moveTo(-17, 0);
+    ctx.lineTo(-8, 0);
+    ctx.moveTo(8, 0);
+    ctx.lineTo(17, 0);
+    ctx.moveTo(0, -17);
+    ctx.lineTo(0, -8);
+    ctx.moveTo(0, 8);
+    ctx.lineTo(0, 17);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawEndMenu() {
+    uiButtons.length = 0;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "rgba(3, 3, 5, 0.72)";
+    ctx.fillRect(0, 0, screenW, screenH);
+    const cx = screenW / 2;
+    const cy = screenH / 2;
+    const title = state.mode === "win" ? "任务完成" : "任务失败";
+    const subtitle = state.mode === "win" ? "所有人质已解救" : (state.message || "行动终止");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = state.mode === "win" ? "#f0e4bd" : "#ffafa4";
+    ctx.font = "900 34px ui-sans-serif, system-ui";
+    ctx.fillText(title, cx, cy - 116);
+    ctx.font = "800 14px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#c9c1aa";
+    ctx.fillText(subtitle, cx, cy - 78);
+    const buttonW = Math.min(300, screenW - 58);
+    drawButton("restartTask", "Restart", cx - buttonW / 2, cy - 24, buttonW, 56, false);
+    drawButton("mainMenu", "Main Menu", cx - buttonW / 2, cy + 48, buttonW, 56, false);
+    ctx.restore();
+  }
+
+  function drawMainMenu() {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "rgba(3, 3, 5, 0.78)";
+    ctx.fillRect(0, 0, screenW, screenH);
+
+    const cx = screenW / 2;
+    const top = Math.max(52, screenH * 0.18);
+    const buttonW = Math.min(300, screenW - 56);
+    const buttonH = 58;
+    menuButton.x = cx - buttonW / 2;
+    menuButton.y = top + 172;
+    menuButton.w = buttonW;
+    menuButton.h = buttonH;
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f0e4bd";
+    ctx.font = "900 38px ui-sans-serif, system-ui";
+    ctx.fillText("近距突入", cx, top + 24);
+    ctx.font = "800 14px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#50c8ad";
+    ctx.fillText("战术美漫画风行动", cx, top + 66);
+
+    ctx.strokeStyle = "rgba(240, 208, 106, 0.62)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 150, top + 98);
+    ctx.lineTo(cx + 150, top + 98);
+    ctx.stroke();
+
+    const hover = mouse.x >= menuButton.x && mouse.x <= menuButton.x + menuButton.w &&
+      mouse.y >= menuButton.y && mouse.y <= menuButton.y + menuButton.h;
+    ctx.fillStyle = hover ? "rgba(80, 200, 173, 0.92)" : "rgba(8, 8, 8, 0.9)";
+    ctx.strokeStyle = hover ? "#f0e4bd" : "#f0d06a";
+    ctx.lineWidth = 3;
+    rectPath(ctx, menuButton.x, menuButton.y, menuButton.w, menuButton.h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = hover ? "#050506" : "#f1dfad";
+    ctx.font = "900 20px ui-sans-serif, system-ui";
+    ctx.fillText("进入游戏", cx, menuButton.y + buttonH / 2);
+
+    ctx.font = "800 12px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#bfb69e";
+    ctx.fillText("WASD移动  |  鼠标射击  |  X大招", cx, Math.min(screenH - 42, menuButton.y + 102));
+    ctx.restore();
+  }
+
+  function drawButton(id, label, x, y, w, h, active = false) {
+    const hover = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+    uiButtons.push({ id, x, y, w, h });
+    ctx.fillStyle = active ? "rgba(80, 200, 173, 0.9)" : hover ? "rgba(240, 208, 106, 0.18)" : "rgba(8, 8, 8, 0.88)";
+    ctx.strokeStyle = active ? "#f0e4bd" : hover ? "#50c8ad" : "#f0d06a";
+    ctx.lineWidth = 2;
+    rectPath(ctx, x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = active ? "#050506" : "#f1dfad";
+    ctx.font = "900 17px ui-sans-serif, system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + w / 2, y + h / 2);
+  }
+
+  function drawMenuShell(title, subtitle) {
+    uiButtons.length = 0;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "rgba(3, 3, 5, 0.8)";
+    ctx.fillRect(0, 0, screenW, screenH);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f0e4bd";
+    ctx.font = "900 34px ui-sans-serif, system-ui";
+    ctx.fillText(title, screenW / 2, 88);
+    ctx.font = "800 14px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#50c8ad";
+    ctx.fillText(subtitle, screenW / 2, 126);
+  }
+
+  function drawMapSelect() {
+    drawMenuShell("选择地图", "地图2敌人更多，房间结构更复杂");
+    const w = Math.min(360, screenW - 70);
+    const x = screenW / 2 - w / 2;
+    drawButton("map:map1", "地图1：安全屋", x, 190, w, 58, state.selectedMap === "map1");
+    drawButton("map:map2", "地图2：领事馆", x, 266, w, 58, state.selectedMap === "map2");
+    drawButton("toLoadout", "下一步：选择装备", x, 366, w, 58, false);
+    ctx.restore();
+  }
+
+  function drawLoadout() {
+    drawMenuShell("选择武器与道具", "1主武器  2手枪  E伤害道具  Q战术道具  X大招");
+    const cx = screenW / 2;
+    const w = Math.min(210, (screenW - 90) / 3);
+    const startX = cx - (w * 3 + 24) / 2;
+    drawButton("primary:pistol", "主武器：手枪", startX, 178, w, 54, state.selectedPrimary === "pistol");
+    drawButton("primary:m4", "主武器：M4", startX + w + 12, 178, w, 54, state.selectedPrimary === "m4");
+    drawButton("primary:ak", "主武器：AK", startX + (w + 12) * 2, 178, w, 54, state.selectedPrimary === "ak");
+    const wide = Math.min(320, screenW - 70);
+    drawButton("skill:shockwave", "大招：力挽狂澜", cx - wide - 10, 282, wide, 54, state.selectedSkill === "shockwave");
+    drawButton("skill:cannon", "大招：致命射击", cx + 10, 282, wide, 54, state.selectedSkill === "cannon");
+    drawButton("startGame", "开始任务", cx - 150, 390, 300, 58, false);
+    ctx.font = "800 13px ui-sans-serif, system-ui";
+    ctx.fillStyle = "#bfb69e";
+    ctx.fillText("已装备：3=医疗包  E=炸弹  Q=闪光弹", cx, 480);
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, screenW, screenH);
+    const shake = state.shake > 0 ? state.shake : 0;
+    const sx = shake ? (seeded() - 0.5) * shake : 0;
+    const sy = shake ? (seeded() - 0.5) * shake : 0;
+
+    ctx.save();
+    ctx.translate(-camera.x + sx, -camera.y + sy);
+    drawMap();
+    drawBombs();
+    drawFlashbangs();
+    drawChests();
+    drawBullets();
+    drawHostages();
+    drawEnemies();
+    drawActor(player, "#2f9f92", "#f0d06a", true);
+    drawEffects();
+    ctx.restore();
+
+    if (state.mode === "menu") {
+      drawMainMenu();
+      return;
+    }
+    if (state.mode === "mapSelect") {
+      drawMapSelect();
+      return;
+    }
+    if (state.mode === "loadout") {
+      drawLoadout();
+      return;
+    }
+
+    drawFog();
+    drawPrompt();
+    drawHud();
+    drawKeybindOverlay();
+    if (state.mode === "win" || state.mode === "dead") {
+      drawEndMenu();
+      return;
+    }
+    drawCrosshair();
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.033, (now - lastTime) / 1000 || 0);
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("resize", resize);
+  window.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    if (["w", "a", "s", "d", "r", "t", "f", "x", "b", "q", "e", "1", "2", "3", "4", "5", "enter"].includes(key)) {
+      event.preventDefault();
+    }
+    if ((state.mode === "win" || state.mode === "dead") && key === "enter") {
+      resetGame();
+      return;
+    }
+    if (state.mode !== "play") return;
+    if (player.lockpick) {
+      cancelLockpick();
+      return;
+    }
+    if (key === "w" || key === "a" || key === "s" || key === "d") keys.add(key);
+    if (key === "r") reloadPlayer();
+    if (key === "t") {
+      player.flashlight = !player.flashlight;
+      showMessage(player.flashlight ? "手电开启" : "手电关闭", 0.65);
+    }
+    if (key === "f") interact();
+    if (key === "x") prepareSkill();
+    if (key === "b" && currentWeaponDef().auto) {
+      player.fireMode = player.fireMode === "auto" ? "semi" : "auto";
+      showMessage(player.fireMode === "semi" ? "单发模式" : "自动模式", 0.75);
+    }
+    if (key === "q") throwFlashbang();
+    if (key === "e") throwBomb();
+    if (key === "3") useMedkit();
+    if (key === "4" || key === "5") showMessage("未装备安置物", 0.65);
+    if (key === "2") {
+      player.skillReady = false;
+      player.weapon = "sidearm";
+      showMessage("切换手枪", 0.65);
+    }
+    if (key === "1") {
+      player.skillReady = false;
+      player.weapon = "primary";
+      showMessage("切换主武器", 0.65);
+    }
+  });
+
+  window.addEventListener("keyup", (event) => {
+    keys.delete(event.key.toLowerCase());
+  });
+
+  canvas.addEventListener("mousemove", (event) => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = event.clientX - rect.left;
+    mouse.y = event.clientY - rect.top;
+    mouse.wx = camera.x + mouse.x;
+    mouse.wy = camera.y + mouse.y;
+  });
+
+  canvas.addEventListener("mousedown", (event) => {
+    if (state.mode === "menu") {
+      if (event.button === 0 &&
+        mouse.x >= menuButton.x && mouse.x <= menuButton.x + menuButton.w &&
+        mouse.y >= menuButton.y && mouse.y <= menuButton.y + menuButton.h) {
+        state.mode = "mapSelect";
+      }
+      return;
+    }
+    if (state.mode === "mapSelect" || state.mode === "loadout") {
+      if (event.button !== 0) return;
+      const clicked = uiButtons.find((button) => mouse.x >= button.x && mouse.x <= button.x + button.w && mouse.y >= button.y && mouse.y <= button.y + button.h);
+      if (!clicked) return;
+      if (clicked.id.startsWith("map:")) {
+        state.selectedMap = clicked.id.split(":")[1];
+      } else if (clicked.id === "toLoadout") {
+        state.mode = "loadout";
+      } else if (clicked.id.startsWith("primary:")) {
+        state.selectedPrimary = clicked.id.split(":")[1];
+      } else if (clicked.id.startsWith("skill:")) {
+        state.selectedSkill = clicked.id.split(":")[1];
+      } else if (clicked.id === "startGame") {
+        resetGame();
+      }
+      return;
+    }
+    if (state.mode === "win" || state.mode === "dead") {
+      if (event.button !== 0) return;
+      const clicked = uiButtons.find((button) => mouse.x >= button.x && mouse.x <= button.x + button.w && mouse.y >= button.y && mouse.y <= button.y + button.h);
+      if (!clicked) return;
+      if (clicked.id === "restartTask") {
+        resetGame();
+      } else if (clicked.id === "mainMenu") {
+        resetGame();
+        state.mode = "menu";
+        state.message = "";
+        state.messageTime = 0;
+      }
+      return;
+    }
+    if (event.button === 0) {
+      if (castSkill()) {
+        mouse.down = false;
+        return;
+      }
+      mouse.down = true;
+      firePlayer();
+    }
+    if (event.button === 2) {
+      detonateBombs();
+    }
+  });
+
+  window.addEventListener("mouseup", (event) => {
+    if (event.button === 0) mouse.down = false;
+  });
+
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  resize();
+  buildWalls();
+  resetGame();
+  state.mode = "menu";
+  state.message = "";
+  state.messageTime = 0;
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

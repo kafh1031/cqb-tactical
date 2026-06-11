@@ -1,0 +1,8 @@
+work/
+.DS_Store
+outputs/*preview*.png
+*.log
+*.tmp
+node_modules/
+.env
+.env.*
